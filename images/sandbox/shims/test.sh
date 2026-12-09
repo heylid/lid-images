@@ -61,7 +61,7 @@ export HOME="$work/home"
 export PATH="$work/bin:$PATH"
 export FAKE_ARGS_OUT="$work/args.out" FAKE_STDIN_OUT="$work/stdin.out"
 export FAKE_CURL_ARGS="$work/curl.args" FAKE_CURL_STDIN="$work/curl.stdin"
-unset AWS_PROFILE AWS_REGION AWS_DEFAULT_REGION GOOGLE_APPLICATION_CREDENTIALS KUBERNETES_EXEC_INFO
+unset AWS_ACCESS_KEY_ID CLOUDSDK_CORE_ACCOUNT CLOUDSDK_CONFIG AWS_PROFILE AWS_REGION AWS_DEFAULT_REGION GOOGLE_APPLICATION_CREDENTIALS KUBERNETES_EXEC_INFO
 
 cat >"$HOME/.aws/credentials" <<'INI'
 [default]
@@ -191,10 +191,37 @@ grep -q -- '--role-arn is not supported' "$work/stderr" || fail "role-arn messag
 [ ! -e "$work/args.out" ] || fail "real CLI ran on a refusal"
 [ ! -e "$work/curl.args" ] || fail "curl ran on a refusal"
 
-# No credentials for the profile.
+# Not Lid's credential: the user's own keys (environment, a profile, none at all) run the real
+# CLI with the original arguments, before any parsing or refusal, and never call the service.
+real_ok() { # <name> <expected argv words...>: the real CLI ran with exactly these arguments
+  local name="$1"
+  shift
+  check "$name exit" "$code" 0
+  check "$name stdout" "$(cat "$work/stdout")" "real-says-out"
+  check "$name args" "$(cat "$work/args.out")" "argc=$#"$'\n'"$(for a in "$@"; do echo "arg=$a"; done)"
+  [ ! -e "$work/curl.args" ] || fail "$name called curl"
+  rm -f "$work/args.out"
+}
+rm -f "$work/curl.args" "$work/args.out"
 AWS_PROFILE=nosuch run aws eks get-token --cluster-name c --region r1
-[ "$code" != 0 ] || fail "missing profile exited 0"
-check "missing profile stdout" "$(cat "$work/stdout")" ""
+real_ok "missing profile" eks get-token --cluster-name c --region r1
+AWS_ACCESS_KEY_ID=AKIAREALKEY run aws eks get-token --cluster-name c --region r1
+real_ok "keys in the environment" eks get-token --cluster-name c --region r1
+HOME="$work/nohome" run aws eks get-token --cluster-name c --region r1
+real_ok "no credentials file" eks get-token --cluster-name c --region r1
+HOME="$work/home2" run aws eks get-token --cluster-name c --region r1 --role-arn arn:aws:iam::1:role/x
+real_ok "real key with --role-arn" eks get-token --cluster-name c --region r1 --role-arn arn:aws:iam::1:role/x
+HOME="$work/home2" run aws eks get-token --cluster-name c
+real_ok "real key with no region" eks get-token --cluster-name c
+HOME="$work/home2" run aws eks get-token --cluster-name c --region r1 --surprise
+real_ok "real key with an unknown flag" eks get-token --cluster-name c --region r1 --surprise
+HOME="$work/home2" run aws eks get-token --cluster-name 'bad/name' --region r1 --endpoint-url http://x
+real_ok "real key with a bad name and --endpoint-url" eks get-token --cluster-name bad/name --region r1 --endpoint-url http://x
+# A placeholder in the environment is Lid's.
+AWS_ACCESS_KEY_ID=LIDAENVHANDLE run aws eks get-token --cluster-name c --region r1
+check "placeholder in the environment" "$(cat "$work/curl.stdin")" \
+  '{"handle":"LIDAENVHANDLE","name":"eks-token","input":{"cluster":"c","region":"r1"}}'
+rm -f "$work/curl.args"
 
 # The service's failures: HTTP error, unreachable, malformed answers. Nothing on stdout, and
 # an error body is shown only as a short, filtered error code.
@@ -222,9 +249,12 @@ done
 
 # --- gke-gcloud-auth-plugin ------------------------------------------------------------------
 cat >"$work/key.json" <<'JSON'
-{"type":"service_account","private_key_id":"LIDGOOGLEHANDLE","private_key":"placeholder","client_email":"a@b"}
+{"type":"service_account","private_key_id":"LIDGOOGLEHANDLE","private_key":"placeholder","client_email":"lid@proj.iam.gserviceaccount.com"}
 JSON
-export GOOGLE_APPLICATION_CREDENTIALS="$work/key.json"
+mkdir -p "$HOME/.config/lid"
+cp "$work/key.json" "$HOME/.config/lid/gcp-key.json"
+ln -s "$HOME/.config/lid/gcp-key.json" "$work/key-link.json"
+export GOOGLE_APPLICATION_CREDENTIALS="$HOME/.config/lid/gcp-key.json"
 rm -f "$work/curl.args"
 
 # The real plugin runs, untouched, for a .gke.goog cluster and when the cluster is not known.
@@ -263,20 +293,67 @@ check "plugin lookalike goes to the service" "$(jq -r .status.token "$work/stdou
 KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://[2001:db8::1]:443"}}}' run gke-gcloud-auth-plugin
 check "plugin ipv6 host" "$(jq -r .status.token "$work/stdout")" "ya29.minted"
 
-# Errors: no key file, no private_key_id, a failing service.
+# The symlink to Lid's key file is Lid's too.
+KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://34.1.2.3"}}}' GOOGLE_APPLICATION_CREDENTIALS="$work/key-link.json" run gke-gcloud-auth-plugin
+check "plugin via a symlink to Lid's key" "$(jq -r .status.token "$work/stdout")" "ya29.minted"
+
+# Not Lid's credential: the real plugin runs, untouched, and the service is not called.
 export KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://34.1.2.3"}}}'
+rm -f "$work/curl.args" "$work/args.out"
+real_plugin_ok() {
+  check "$1 exit" "$code" 0
+  check "$1 stdout" "$(cat "$work/stdout")" "real-says-out"
+  check "$1 args" "$(cat "$work/args.out")" "argc=0"
+  [ ! -e "$work/curl.args" ] || fail "$1 called curl"
+  rm -f "$work/args.out"
+}
+printf '{"type":"service_account","private_key_id":"USERSOWNKEYID0123","client_email":"me@own.iam.gserviceaccount.com"}\n' >"$work/user-key.json"
+GOOGLE_APPLICATION_CREDENTIALS="$work/user-key.json" run gke-gcloud-auth-plugin
+real_plugin_ok "the user's own key file"
 GOOGLE_APPLICATION_CREDENTIALS="$work/missing.json" run gke-gcloud-auth-plugin
-[ "$code" != 0 ] || fail "missing key file exited 0"
-check "missing key file stdout" "$(cat "$work/stdout")" ""
-echo '{}' >"$work/nokid.json"
-GOOGLE_APPLICATION_CREDENTIALS="$work/nokid.json" run gke-gcloud-auth-plugin
-[ "$code" != 0 ] || fail "no private_key_id exited 0"
-env -u GOOGLE_APPLICATION_CREDENTIALS bash -c "'$work/bin/gke-gcloud-auth-plugin'" >"$work/stdout" 2>/dev/null && fail "unset key file exited 0"
+real_plugin_ok "a missing key file"
+HOME="$work/nohome" run gke-gcloud-auth-plugin
+real_plugin_ok "no Lid key file"
+
+# No GOOGLE_APPLICATION_CREDENTIALS: Lid's only if its key file exists and the active account
+# is its client_email.
+unset GOOGLE_APPLICATION_CREDENTIALS
+run gke-gcloud-auth-plugin
+real_plugin_ok "no account configured"
+mkdir -p "$HOME/.config/gcloud/configurations"
+printf '[core]\naccount = me@own.iam.gserviceaccount.com\n' >"$HOME/.config/gcloud/configurations/config_default"
+run gke-gcloud-auth-plugin
+real_plugin_ok "another active account"
+printf '[core]\naccount = lid@proj.iam.gserviceaccount.com\nproject = p\n' >"$HOME/.config/gcloud/configurations/config_default"
+run gke-gcloud-auth-plugin
+check "active account is Lid's" "$(jq -r .status.token "$work/stdout")" "ya29.minted"
+check "active account request" "$(cat "$work/curl.stdin")" '{"handle":"LIDGOOGLEHANDLE","name":"access-token","input":{}}'
+rm -f "$work/curl.args"
+printf '[core]\naccount = me@own.iam.gserviceaccount.com\n' >"$HOME/.config/gcloud/configurations/config_other"
+printf 'other' >"$HOME/.config/gcloud/active_config"
+run gke-gcloud-auth-plugin
+real_plugin_ok "the active configuration is another one"
+printf '[core]\naccount = lid@proj.iam.gserviceaccount.com\n' >"$HOME/.config/gcloud/configurations/config_other"
+run gke-gcloud-auth-plugin
+check "active configuration with Lid's account" "$(jq -r .status.token "$work/stdout")" "ya29.minted"
+rm -f "$HOME/.config/gcloud/active_config" "$work/curl.args"
+CLOUDSDK_CORE_ACCOUNT=me@own.iam.gserviceaccount.com run gke-gcloud-auth-plugin
+real_plugin_ok "CLOUDSDK_CORE_ACCOUNT of another account"
+CLOUDSDK_CORE_ACCOUNT=lid@proj.iam.gserviceaccount.com run gke-gcloud-auth-plugin
+check "CLOUDSDK_CORE_ACCOUNT of Lid's account" "$(jq -r .status.token "$work/stdout")" "ya29.minted"
+
+# Errors with Lid's credential: a key file without private_key_id, a failing service.
+export GOOGLE_APPLICATION_CREDENTIALS="$HOME/.config/lid/gcp-key.json"
+rm -f "$work/curl.args"
 FAKE_CURL_STATUS=502 FAKE_CURL_BODY='{"error":"upstream"}' run gke-gcloud-auth-plugin
 [ "$code" != 0 ] || fail "502 exited 0"
 check "502 stdout" "$(cat "$work/stdout")" ""
 FAKE_CURL_BODY='{"values":{"token":""},"expires_at":1}' run gke-gcloud-auth-plugin
 [ "$code" != 0 ] || fail "empty token exited 0"
+printf '{"client_email":"lid@proj.iam.gserviceaccount.com"}' >"$HOME/.config/lid/gcp-key.json"
+run gke-gcloud-auth-plugin
+[ "$code" != 0 ] || fail "no private_key_id exited 0"
+check "no private_key_id stdout" "$(cat "$work/stdout")" ""
 
 if [ "$fails" -ne 0 ]; then
   echo "$fails shim test(s) failed" >&2

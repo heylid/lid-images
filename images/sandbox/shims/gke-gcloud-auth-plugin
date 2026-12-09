@@ -6,7 +6,8 @@
 # proxy swaps it on the way out. For an IP endpoint the proxy does not see the request (the
 # client dials an address, the name is not the point), so the shim asks the reserved host for a
 # real access token (at most an hour) and prints the ExecCredential itself. When the cluster is
-# not known (no KUBERNETES_EXEC_INFO with provideClusterInfo), the real plugin runs.
+# not known (no KUBERNETES_EXEC_INFO with provideClusterInfo), the real plugin runs. So it does
+# whenever the credential in use is not Lid's own key file (see lid_credential_is_ours).
 set -euo pipefail
 ORIG_PATH="$PATH"
 LID_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -39,8 +40,43 @@ esac
 # shellcheck source=shim-common.sh
 . "$LID_SHIM_COMMON"
 
-[ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ] || lid_die "gke-gcloud-auth-plugin: GOOGLE_APPLICATION_CREDENTIALS is not set"
-handle="$(jq -r '.private_key_id // empty | strings' "$GOOGLE_APPLICATION_CREDENTIALS" 2>/dev/null)" ||
+# Lid's placeholder key file: the one the gcloud integration writes.
+LID_KEY="$HOME/.config/lid/gcp-key.json"
+
+# The active gcloud account, read from gcloud's config files (no gcloud process).
+active_account() {
+  if [ -n "${CLOUDSDK_CORE_ACCOUNT:-}" ]; then
+    printf '%s' "$CLOUDSDK_CORE_ACCOUNT"
+    return
+  fi
+  local dir="${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}" name="default"
+  if [ -n "${CLOUDSDK_ACTIVE_CONFIG_NAME:-}" ]; then
+    name="$CLOUDSDK_ACTIVE_CONFIG_NAME"
+  elif [ -r "$dir/active_config" ]; then
+    name="$(tr -d ' \t\r\n' <"$dir/active_config")"
+  fi
+  ini_get "$dir/configurations/config_$name" core account
+}
+
+# Is the credential in use Lid's? The user's own key file also has a private_key_id, so the
+# shape cannot tell. With GOOGLE_APPLICATION_CREDENTIALS set, it must be Lid's key file; with
+# it unset (the plugin then uses gcloud's active account), Lid's key file must exist and the
+# active account must be its client_email.
+lid_credential_is_ours() {
+  [ -f "$LID_KEY" ] || return 1
+  if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then
+    [ "$(readlink -f "$GOOGLE_APPLICATION_CREDENTIALS" 2>/dev/null)" = "$(readlink -f "$LID_KEY")" ]
+    return
+  fi
+  local email account
+  email="$(jq -r '.client_email // empty | strings' "$LID_KEY" 2>/dev/null)" || return 1
+  account="$(active_account)"
+  [ -n "$email" ] && [ "$account" = "$email" ]
+}
+
+lid_credential_is_ours || PATH="$ORIG_PATH" exec "$REAL_PLUGIN" "$@"
+
+handle="$(jq -r '.private_key_id // empty | strings' "$LID_KEY" 2>/dev/null)" ||
   lid_die "gke-gcloud-auth-plugin: cannot read the key file"
 [ -n "$handle" ] || lid_die "gke-gcloud-auth-plugin: the key file has no private_key_id"
 

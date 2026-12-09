@@ -41,7 +41,9 @@ so two shims in `/usr/local/bin` (sources in [`images/sandbox/shims/`](./images/
 stand in front of the real tools:
 
 - **`aws`** answers `aws [global options] eks get-token --cluster-name <c> [--region <r>]`
-  and runs the real CLI (`/usr/local/aws-cli/v2/current/bin/aws`) for everything else, with its
+  and runs the real CLI (`/usr/local/aws-cli/v2/current/bin/aws`) for everything else, including
+  `eks get-token` with the user's own keys (a key id not starting `LIDA`, from the environment or
+  the profile, or none), with its
   arguments, stdin, stdout and exit code untouched. It sends the access key id of the profile
   (`AWS_PROFILE`, else `default`, in `~/.aws/credentials`: a placeholder) to the proxy's
   reserved host and prints a Kubernetes `ExecCredential` with the token it gets back
@@ -50,9 +52,11 @@ stand in front of the real tools:
   or the profile's in `~/.aws/config`.
 - **`gke-gcloud-auth-plugin`** runs the real plugin (`/usr/local/google-cloud-sdk/bin`) when
   `KUBERNETES_EXEC_INFO` names a `.gke.goog` cluster endpoint (the proxy swaps the placeholder
-  token) or names no cluster. For any other endpoint (an IP address) it asks the proxy's
+  token), names no cluster, or the credential in use is not Lid's own key file
+  (`~/.config/lid/gcp-key.json`: `GOOGLE_APPLICATION_CREDENTIALS` must point at it, or, when unset,
+  gcloud's active account must be its `client_email`). For any other endpoint (an IP address) it asks the proxy's
   reserved host for an access token (at most an hour) and prints the `ExecCredential`. The
-  handle is the `private_key_id` of the file at `GOOGLE_APPLICATION_CREDENTIALS`.
+  handle is the `private_key_id` of Lid's key file.
 
 Both call `POST https://credentials.lid.internal/v1/operation` (through `HTTPS_PROXY`, with
 `curl`) with `{"handle": <placeholder>, "name": <operation>, "input": {...}}` and read

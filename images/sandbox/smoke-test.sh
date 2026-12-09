@@ -46,11 +46,18 @@ run bash -euc '
   code=$?
   set -e
   test "$code" = 252
-  # eks get-token needs the credentials service: without a handle it fails, and prints nothing.
-  out="$(aws eks get-token --cluster-name c --region us-east-1 2>/dev/null)" && exit 1
-  test -z "$out"
+  export AWS_EC2_METADATA_DISABLED=true
+  # Without a Lid placeholder in ~/.aws/credentials, eks get-token is the real CLI (no creds: it fails).
+  out="$(aws eks get-token --cluster-name c --region us-east-1 2>&1)" && exit 1
+  echo "$out" | grep -qv "^lid:"
+  # With one, the shim answers: the role is refused, and with no network the service is unreachable.
+  mkdir -p ~/.aws
+  printf "[default]\naws_access_key_id = LIDAEXAMPLE\naws_secret_access_key = x\n" > ~/.aws/credentials
   out="$(aws eks get-token --cluster-name c --region us-east-1 --role-arn arn:aws:iam::1:role/r 2>&1)" && exit 1
   echo "$out" | grep -q "not supported"
+  out="$(aws eks get-token --cluster-name c --region us-east-1 2>/dev/null)" && exit 1
+  test -z "$out"
+  rm -rf ~/.aws
   # The plugin with no cluster known runs the real one.
   gke-gcloud-auth-plugin --version | grep -q "^Kubernetes"
 '

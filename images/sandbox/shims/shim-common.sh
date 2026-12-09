@@ -58,3 +58,20 @@ lid_exec_credential() {
        status: {expirationTimestamp: (.expires_at | floor | todate), token: .values.token}}' 2>/dev/null ||
     lid_die "the credentials service answered something unexpected"
 }
+
+# The section of an ini file (`[name]` or, in config, `[profile name]`) and a key in it.
+ini_get() { # <file> <section-regex-body> <key>
+  [ -r "$1" ] || return 0
+  awk -v want="$2" -v key="$3" '
+    /^[ \t]*\[/ { s = $0; gsub(/^[ \t]*\[[ \t]*|[ \t]*\][ \t]*$/, "", s); insec = (s == want); next }
+    insec {
+      line = $0; sub(/[ \t]*[#;].*$/, "", line)
+      i = index(line, "=")
+      if (i > 0) {
+        k = substr(line, 1, i - 1); v = substr(line, i + 1)
+        gsub(/^[ \t]+|[ \t]+$/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", v)
+        if (k == key) { print v; exit }
+      }
+    }' "$1"
+}
+
