@@ -89,6 +89,7 @@ RUN curl -fsSL -o /tmp/gcloud.tar.gz "https://storage.googleapis.com/cloud-sdk-r
 
 # Lid's shims (see shims/): `aws eks get-token` and gke-gcloud-auth-plugin without a real
 # credential in the sandbox. Everything else runs the real tools untouched.
+RUN mkdir -p -m 0755 /usr/local/lib/lid
 COPY --chmod=0755 shims/aws shims/gke-gcloud-auth-plugin /usr/local/bin/
 COPY --chmod=0644 shims/shim-common.sh /usr/local/lib/lid/shim-common.sh
 

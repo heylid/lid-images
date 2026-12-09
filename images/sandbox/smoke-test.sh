@@ -36,7 +36,7 @@ run bash -euc '
 
 # The shims, in the image. Pass-through: the real CLI runs for everything but `eks get-token`,
 # with its exit code (252 is the CLI's for an unknown command) and its stdin and stdout.
-run bash -euxc '
+run bash -euc '
   head -n1 /usr/local/bin/aws | grep -q "^#!/usr/bin/env"
   head -n1 /usr/local/bin/gke-gcloud-auth-plugin | grep -q "^#!/usr/bin/env"
   test ! -L /usr/local/bin/aws
