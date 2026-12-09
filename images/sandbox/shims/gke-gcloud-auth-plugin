@@ -1,0 +1,101 @@
+#!/bin/bash
+# Lid's shim for gke-gcloud-auth-plugin, a kubectl exec credential plugin.
+#
+# The real plugin runs, untouched (same arguments, stdin, stdout, exit code), when the cluster's
+# endpoint is a DNS-based `.gke.goog` one: it gets the placeholder access token and the egress
+# proxy swaps it on the way out. For an IP endpoint the proxy does not see the request (the
+# client dials an address, the name is not the point), so the shim asks the reserved host for a
+# real access token (at most an hour) and prints the ExecCredential itself. When the cluster is
+# not known (no KUBERNETES_EXEC_INFO with provideClusterInfo), the real plugin runs. So it does
+# whenever the credential in use is not Lid's own key file (see lid_credential_is_ours).
+set -euo pipefail
+ORIG_PATH="$PATH"
+LID_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+PATH="$LID_PATH"
+
+REAL_PLUGIN=/usr/local/google-cloud-sdk/bin/gke-gcloud-auth-plugin
+LID_SHIM_COMMON=/usr/local/lib/lid/shim-common.sh
+
+# The host of the cluster's server, lowercased, or nothing when it is not known.
+cluster_host() {
+  [ -n "${KUBERNETES_EXEC_INFO:-}" ] || return 0
+  local server host
+  server="$(printf '%s' "$KUBERNETES_EXEC_INFO" | jq -r '.spec.cluster.server // empty | strings' 2>/dev/null)" || return 0
+  [ -n "$server" ] || return 0
+  host="${server#*://}"
+  host="${host%%[/?#]*}"
+  host="${host##*@}"
+  case "$host" in
+    \[*) host="${host%%]*}]" ;;
+    *) host="${host%%:*}" ;;
+  esac
+  printf '%s' "$host" | tr 'A-Z' 'a-z'
+}
+
+host="$(cluster_host)"
+case "$host" in
+  "" | *.gke.goog) PATH="$ORIG_PATH" exec "$REAL_PLUGIN" "$@" ;;
+esac
+
+# shellcheck source=shim-common.sh
+. "$LID_SHIM_COMMON"
+
+# Lid's placeholder key file: the one the gcloud integration writes.
+LID_KEY="$HOME/.config/lid/gcp-key.json"
+
+# The active gcloud account, read from gcloud's config files (no gcloud process).
+active_account() {
+  if [ -n "${CLOUDSDK_CORE_ACCOUNT:-}" ]; then
+    printf '%s' "$CLOUDSDK_CORE_ACCOUNT"
+    return
+  fi
+  local dir="${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}" name="default"
+  if [ -n "${CLOUDSDK_ACTIVE_CONFIG_NAME:-}" ]; then
+    name="$CLOUDSDK_ACTIVE_CONFIG_NAME"
+  elif [ -r "$dir/active_config" ]; then
+    name="$(tr -d ' \t\r\n' <"$dir/active_config")"
+  fi
+  ini_get "$dir/configurations/config_$name" core account
+}
+
+# Is the credential in use Lid's? The user's own key file also has a private_key_id, so the
+# shape cannot tell. The plugin chooses its credential like this (cmd/gke-gcloud-auth-plugin in
+# kubernetes/cloud-provider-gcp): with the flag --use_application_default_credentials it uses
+# Application Default Credentials (GOOGLE_APPLICATION_CREDENTIALS, else gcloud's ADC file);
+# otherwise it asks gcloud for the active account's token. So: in ADC mode GOOGLE_APPLICATION_
+# CREDENTIALS must be Lid's key file; otherwise gcloud's active account must be the key's
+# client_email.
+adc_mode() {
+  local a
+  for a in "$@"; do
+    case "$a" in
+      --use_application_default_credentials | --use_application_default_credentials=true | \
+        --use_application_default_credentials=1 | --use_application_default_credentials=t | \
+        --use_application_default_credentials=T | --use_application_default_credentials=TRUE | \
+        --use_application_default_credentials=True) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+lid_credential_is_ours() {
+  [ -f "$LID_KEY" ] || return 1
+  if adc_mode "$@"; then
+    [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ] &&
+      [ "$(readlink -f "$GOOGLE_APPLICATION_CREDENTIALS" 2>/dev/null)" = "$(readlink -f "$LID_KEY")" ]
+    return
+  fi
+  local email account
+  email="$(jq -r '.client_email // empty | strings' "$LID_KEY" 2>/dev/null)" || return 1
+  account="$(active_account)"
+  [ -n "$email" ] && [ "$account" = "$email" ]
+}
+
+lid_credential_is_ours "$@" || PATH="$ORIG_PATH" exec "$REAL_PLUGIN" "$@"
+
+handle="$(jq -r '.private_key_id // empty | strings' "$LID_KEY" 2>/dev/null)" ||
+  lid_die "gke-gcloud-auth-plugin: cannot read the key file"
+[ -n "$handle" ] || lid_die "gke-gcloud-auth-plugin: the key file has no private_key_id"
+
+answer="$(lid_operation "$handle" access-token '{}')"
+lid_exec_credential "$answer" ""

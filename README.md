@@ -20,10 +20,60 @@ There is one image for now, `sandbox`.
   `ripgrep`, `fd` (`fdfind` on Ubuntu, linked as `fd`), `jq`, `unzip`, `zip`, `less`, `procps`,
   `nano`, `sudo`, Ubuntu's Python 3 with `pip` and `venv`, and Node.js LTS with `npm` and
   `npx`. No other runtimes (Rust, Go, Java...): they are installed when needed.
+- **Cloud tools** (for [AWS and Google Cloud in sandboxes](https://github.com/heylid/lid-system-docs/issues/117)):
+  the AWS CLI v2 (`aws`, installed under `/usr/local/aws-cli`), `session-manager-plugin`,
+  `kubectl`, `uv` and `uvx`, and the Google Cloud CLI (`gcloud` in `/usr/local/google-cloud-sdk`)
+  with `gke-gcloud-auth-plugin` and no other component. Every download is pinned to a version
+  and a SHA256 checksum.
+- **PATH:** includes `~/.local/bin` (`/home/lid/.local/bin`, appended: it never shadows a system tool) in the image's environment, login
+  shells and non-login interactive shells, so tools installed there (such as
+  `docker-credential-ecr-login`, which needs `jq`, `curl` and `sha256sum`, all present) are found.
 - **Trust store:** every tool reads the system bundle, `/etc/ssl/certs/ca-certificates.crt`.
   `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE`,
   `GIT_SSL_CAINFO` and `PIP_CERT` point at it, and `sudo` keeps them.
 - **Entrypoint:** none; the default command is `bash`.
+
+### The cloud shims
+
+A sandbox holds no real AWS or Google secret, only placeholders that Lid's egress proxy swaps
+for the real thing on the way out. Two tools need a token minted rather than a request signed,
+so two shims in `/usr/local/bin` (sources in [`images/sandbox/shims/`](./images/sandbox/shims))
+stand in front of the real tools:
+
+- **`aws`** answers `aws [global options] eks get-token --cluster-name <c> [--region <r>]`
+  and runs the real CLI (`/usr/local/aws-cli/v2/current/bin/aws`) for everything else, including
+  `eks get-token` with the user's own keys (a key id not starting `LIDA`, from the environment or
+  the profile, or none; `--profile` wins over environment keys, and `AWS_SHARED_CREDENTIALS_FILE`
+  and `AWS_CONFIG_FILE` are honored), with its
+  arguments, stdin, stdout and exit code untouched. It sends the access key id of the profile
+  (`AWS_PROFILE`, else `default`, in `~/.aws/credentials`: a placeholder) to the proxy's
+  reserved host and prints a Kubernetes `ExecCredential` with the token it gets back
+  (`apiVersion` from `KUBERNETES_EXEC_INFO`, else `v1beta1`). `--role-arn` and `--endpoint-url`
+  are refused with a message. The region is `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION`
+  or the profile's in `~/.aws/config`.
+- **`gke-gcloud-auth-plugin`** runs the real plugin (`/usr/local/google-cloud-sdk/bin`) when
+  `KUBERNETES_EXEC_INFO` names a `.gke.goog` cluster endpoint (the proxy swaps the placeholder
+  token), names no cluster, or the credential in use is not Lid's own key file
+  (`~/.config/lid/gcp-key.json`). Like the real plugin, it decides by
+  `GOOGLE_APPLICATION_CREDENTIALS` (which must be that file) only with
+  `--use_application_default_credentials`, and otherwise by gcloud's active account (which must be
+  the key's `client_email`). For any other endpoint (an IP address) it asks the proxy's
+  reserved host for an access token (at most an hour) and prints the `ExecCredential`. The
+  handle is the `private_key_id` of Lid's key file.
+
+Both call `POST https://credentials.lid.internal/v1/operation` (through `HTTPS_PROXY`, with
+`curl`) with `{"handle": <placeholder>, "name": <operation>, "input": {...}}` and read
+`{"values": {"token": ...}, "expires_at": <unix seconds>}`:
+
+| shim | `name` | `input` |
+| ---- | ------ | ------- |
+| `aws` | `eks-token` | `{"cluster": ..., "region": ...}` |
+| `gke-gcloud-auth-plugin` | `access-token` | `{}` |
+
+What a shim prints is built from `values.token` and `expires_at` alone; on an error it prints
+the HTTP status and a short filtered error code, never the answer. The shims have tests
+([`shims/test.sh`](./images/sandbox/shims/test.sh), run by CI) for the pass-through and the
+`ExecCredential` output.
 
 ### Design
 
@@ -44,6 +94,7 @@ To build it yourself:
 ```sh
 docker build -t lid-sandbox:dev images/sandbox
 images/sandbox/smoke-test.sh lid-sandbox:dev
+images/sandbox/shims/test.sh   # the shims' tests: need bash and jq, no Docker
 ```
 
 ## Versions and releases
@@ -69,6 +120,7 @@ Pull requests build the image without pushing it and run the smoke test.
 ```
 images/<name>/Dockerfile   one directory per image
 images/<name>/smoke-test.sh
+images/sandbox/shims/      the cloud shims and their tests
 .github/workflows/         <name>-pr.yml and <name>-release.yml
 ```
 

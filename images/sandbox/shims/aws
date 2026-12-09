@@ -1,0 +1,142 @@
+#!/bin/bash
+# Lid's shim for the AWS CLI. `aws [global options] eks get-token ...` is answered through the
+# egress proxy's reserved host (the sandbox holds no real AWS secret, so the CLI could only
+# sign it with a placeholder); every other invocation runs the real CLI untouched: same
+# arguments, stdin, stdout and exit code.
+set -euo pipefail
+ORIG_PATH="$PATH"
+ORIG_ARGS=("$@")
+LID_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+PATH="$LID_PATH"
+
+REAL_AWS=/usr/local/aws-cli/v2/current/bin/aws
+LID_SHIM_COMMON=/usr/local/lib/lid/shim-common.sh
+
+# Global options that take a value, and flags: what may come before `eks get-token`.
+is_global_valued() {
+  case "$1" in
+    --region | --profile | --endpoint-url | --output | --ca-bundle | --query | --color | \
+      --cli-read-timeout | --cli-connect-timeout | --cli-binary-format) return 0 ;;
+  esac
+  return 1
+}
+is_global_flag() {
+  case "$1" in
+    --debug | --no-verify-ssl | --no-paginate | --no-sign-request | --no-cli-pager | \
+      --cli-auto-prompt | --no-cli-auto-prompt) return 0 ;;
+  esac
+  return 1
+}
+
+# Phase 1: is it `eks get-token`? Anything unclear runs the real CLI.
+is_eks_get_token() {
+  local args=("$@") i=0 n=$# a
+  for a in "$@"; do
+    case "$a" in help | --help) return 1 ;; esac
+  done
+  while [ "$i" -lt "$n" ]; do
+    local a="${args[$i]}"
+    if is_global_valued "$a"; then
+      i=$((i + 2))
+    elif is_global_flag "$a"; then
+      i=$((i + 1))
+    else
+      case "$a" in --*=*) if is_global_valued "${a%%=*}"; then
+        i=$((i + 1))
+        continue
+      fi ;; esac
+      break
+    fi
+  done
+  [ "$i" -lt "$n" ] && [ "${args[$i]}" = "eks" ] && [ $((i + 1)) -lt "$n" ] && [ "${args[$((i + 1))]}" = "get-token" ]
+}
+
+if ! is_eks_get_token "$@"; then
+  PATH="$ORIG_PATH" exec "$REAL_AWS" "$@"
+fi
+
+# shellcheck source=shim-common.sh
+. "$LID_SHIM_COMMON"
+
+# Whose credential is it? Only a Lid placeholder (an access key id starting LIDA) is Lid's
+# business. Anything else (the user's own keys in the environment or in a profile, or none at
+# all) runs the real CLI with the original arguments, before any parsing or refusal.
+want_profile="${AWS_PROFILE:-}"
+profile_on_cli=0
+for ((k = 0; k < ${#ORIG_ARGS[@]}; k++)); do
+  case "${ORIG_ARGS[$k]}" in
+    --profile)
+      want_profile="${ORIG_ARGS[$((k + 1))]:-}"
+      profile_on_cli=1
+      ;;
+    --profile=*)
+      want_profile="${ORIG_ARGS[$k]#--profile=}"
+      profile_on_cli=1
+      ;;
+  esac
+done
+profile="${want_profile:-default}"
+# Like the CLI: --profile on the command line wins over keys in the environment.
+credentials_file="${AWS_SHARED_CREDENTIALS_FILE:-$HOME/.aws/credentials}"
+config_file="${AWS_CONFIG_FILE:-$HOME/.aws/config}"
+if [ "$profile_on_cli" = 0 ] && [ -n "${AWS_ACCESS_KEY_ID:-}" ]; then
+  handle="$AWS_ACCESS_KEY_ID"
+else
+  handle="$(ini_get "$credentials_file" "$profile" aws_access_key_id)"
+fi
+case "$handle" in
+  LIDA*) ;;
+  *) PATH="$ORIG_PATH" exec "$REAL_AWS" "${ORIG_ARGS[@]}" ;;
+esac
+
+# Phase 2: `eks get-token` with a Lid credential, strictly parsed.
+cluster="" region="" seen_eks=0 seen_get_token=0
+while [ $# -gt 0 ]; do
+  a="$1"
+  shift
+  value=""
+  case "$a" in
+    --*=*)
+      value="${a#*=}"
+      a="${a%%=*}"
+      ;;
+    --cluster-name | --cluster-id | --region | --profile | --output | --endpoint-url | --role-arn | --role | \
+      --query | --ca-bundle | --color | --cli-read-timeout | --cli-connect-timeout | --cli-binary-format)
+      [ $# -gt 0 ] || lid_die "aws eks get-token: $a needs a value"
+      value="$1"
+      shift
+      ;;
+  esac
+  case "$a" in
+    --cluster-name | --cluster-id) cluster="$value" ;;
+    --region) region="$value" ;;
+    --profile) ;;
+    --role-arn | --role) lid_die "aws eks get-token --role-arn is not supported in a Lid sandbox: the credential never enters the sandbox, so Lid cannot assume a role for you" ;;
+    --endpoint-url) lid_die "aws eks get-token --endpoint-url is not supported in a Lid sandbox" ;;
+    --output | --query | --ca-bundle | --color | --cli-read-timeout | --cli-connect-timeout | --cli-binary-format) ;;
+    --debug | --no-verify-ssl | --no-paginate | --no-sign-request | --no-cli-pager | --cli-auto-prompt | --no-cli-auto-prompt) ;;
+    eks) [ "$seen_eks" = 0 ] && seen_eks=1 || lid_die "aws eks get-token: unexpected argument '$a'" ;;
+    get-token) [ "$seen_get_token" = 0 ] && seen_get_token=1 || lid_die "aws eks get-token: unexpected argument '$a'" ;;
+    *) lid_die "aws eks get-token: unsupported argument '$a'" ;;
+  esac
+done
+
+[ -n "$cluster" ] || lid_die "aws eks get-token: --cluster-name is required"
+[[ "$cluster" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$ ]] || lid_die "aws eks get-token: invalid cluster name"
+
+if [ -z "$region" ]; then
+  region="${AWS_REGION:-${AWS_DEFAULT_REGION:-}}"
+fi
+if [ -z "$region" ]; then
+  if [ "$profile" = default ]; then
+    region="$(ini_get "$config_file" default region)"
+  else
+    region="$(ini_get "$config_file" "profile $profile" region)"
+  fi
+fi
+[ -n "$region" ] || lid_die "aws eks get-token: no region (use --region or set AWS_REGION)"
+[[ "$region" =~ ^[a-z0-9-]{1,30}$ ]] || lid_die "aws eks get-token: invalid region"
+
+input="$(jq -cn --arg cluster "$cluster" --arg region "$region" '{cluster: $cluster, region: $region}')"
+answer="$(lid_operation "$handle" eks-token "$input")"
+lid_exec_credential "$answer" "k8s-aws-v1."

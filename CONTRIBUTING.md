@@ -14,6 +14,7 @@ it; they are installed when needed.
 ```sh
 docker build -t lid-sandbox:dev images/sandbox
 images/sandbox/smoke-test.sh lid-sandbox:dev
+images/sandbox/shims/test.sh
 ```
 
 The smoke test is what CI runs on every pull request. Extend it when you add something the
@@ -21,9 +22,12 @@ image promises.
 
 ## Dependencies
 
-Dependabot bumps the GitHub Actions and the base image digest. Node.js and `gh` are downloaded
-by the Dockerfile with pinned SHA256 checksums, so a bump of either needs its `*_VERSION` and
-`*_SHA256` arguments updated by hand.
+Dependabot bumps the GitHub Actions and the base image digest. Node.js, `gh`, the AWS CLI,
+`session-manager-plugin`, `kubectl`, `uv` and the Google Cloud CLI are downloaded by the
+Dockerfile with pinned SHA256 checksums, so a bump of any of them needs its `*_VERSION` and
+`*_SHA256` arguments updated by hand. The Google Cloud CLI's `gke-gcloud-auth-plugin` is
+installed by `gcloud components install`, and the Dockerfile checks the binary against `GKE_PLUGIN_SHA256`: a bump of the CLI updates that too. Its version
+follows the CLI's.
 
 ## Review
 
