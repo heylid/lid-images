@@ -55,6 +55,13 @@ run bash -euc '
   gke-gcloud-auth-plugin --version | grep -q "^Kubernetes"
 '
 
+# ~/.local/bin is on PATH in every kind of shell (image env, login, non-login interactive).
+for sh in 'bash -c' 'bash -lc' 'bash -ic'; do
+  got="$(run $sh 'echo "$PATH"' 2>/dev/null)"
+  case ":$got:" in *:/home/lid/.local/bin:*) ;; *) echo "'$sh': ~/.local/bin not on PATH ($got)" >&2; exit 1 ;; esac
+done
+run bash -euc 'command -v jq curl sha256sum >/dev/null'
+
 for var in SSL_CERT_FILE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS CURL_CA_BUNDLE GIT_SSL_CAINFO PIP_CERT; do
   got="$(run printenv "$var")"
   [ "$got" = "$bundle" ] || { echo "$var is '$got', want $bundle" >&2; exit 1; }

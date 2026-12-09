@@ -102,6 +102,16 @@ RUN userdel -r ubuntu \
  && mkdir /workspace \
  && chown lid:lid /workspace
 
+# ~/.local/bin (where tools such as docker-credential-ecr-login are installed for the user) is on
+# PATH for every kind of shell: the image's environment (what commands run through the image's
+# config see), login shells (/etc/profile.d) and non-login interactive ones (/etc/bash.bashrc).
+# /etc/environment is for PAM sessions. Each is idempotent.
+ENV PATH=/home/lid/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RUN printf '%s\n' 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac' 'export PATH' > /etc/profile.d/lid-path.sh \
+ && cp /etc/profile.d/lid-path.sh /tmp/lid-path.sh \
+ && printf '\n%s\n' "$(cat /tmp/lid-path.sh)" >> /etc/bash.bashrc && rm /tmp/lid-path.sh \
+ && echo 'PATH="/home/lid/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"' >> /etc/environment
+
 # Every tool reads the system CA bundle, so a CA added to it at start is
 # trusted everywhere. No CA is baked into the image.
 ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \

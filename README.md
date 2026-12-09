@@ -25,6 +25,9 @@ There is one image for now, `sandbox`.
   `kubectl`, `uv` and `uvx`, and the Google Cloud CLI (`gcloud` in `/usr/local/google-cloud-sdk`)
   with `gke-gcloud-auth-plugin` and no other component. Every download is pinned to a version
   and a SHA256 checksum.
+- **PATH:** includes `~/.local/bin` (`/home/lid/.local/bin`) in the image's environment, login
+  shells and non-login interactive shells, so tools installed there (such as
+  `docker-credential-ecr-login`, which needs `jq`, `curl` and `sha256sum`, all present) are found.
 - **Trust store:** every tool reads the system bundle, `/etc/ssl/certs/ca-certificates.crt`.
   `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE`,
   `GIT_SSL_CAINFO` and `PIP_CERT` point at it, and `sudo` keeps them.
