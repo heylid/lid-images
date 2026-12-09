@@ -22,8 +22,37 @@ run bash -euc '
   npm --version
   npx --version
   gcc --version
+  aws --version
+  /usr/local/aws-cli/v2/current/bin/aws --version
+  session-manager-plugin --version
+  kubectl version --client
+  uv --version
+  uvx --version
+  gcloud --version
+  /usr/local/google-cloud-sdk/bin/gke-gcloud-auth-plugin --version
   test "$(pwd)" = /workspace
   touch /workspace/.probe && rm /workspace/.probe
+'
+
+# The shims, in the image. Pass-through: the real CLI runs for everything but `eks get-token`,
+# with its exit code (252 is the CLI's for an unknown command) and its stdin and stdout.
+run bash -euc '
+  head -c 11 /usr/local/bin/aws | grep -q "^#!/usr/bin/env"
+  head -c 11 /usr/local/bin/gke-gcloud-auth-plugin | grep -q "^#!/usr/bin/env"
+  test ! -L /usr/local/bin/aws
+  aws --version | grep -q "^aws-cli/"
+  set +e
+  aws nosuchcommand >/dev/null 2>&1
+  code=$?
+  set -e
+  test "$code" = 252
+  # eks get-token needs the credentials service: without a handle it fails, and prints nothing.
+  out="$(aws eks get-token --cluster-name c --region us-east-1 2>/dev/null)" && exit 1
+  test -z "$out"
+  out="$(aws eks get-token --cluster-name c --region us-east-1 --role-arn arn:aws:iam::1:role/r 2>&1)" && exit 1
+  echo "$out" | grep -q "not supported"
+  # The plugin with no cluster known runs the real one.
+  gke-gcloud-auth-plugin --version | grep -q "^Kubernetes"
 '
 
 for var in SSL_CERT_FILE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS CURL_CA_BUNDLE GIT_SSL_CAINFO PIP_CERT; do
@@ -34,4 +63,5 @@ done
 got="$(run sudo -n printenv SSL_CERT_FILE)"
 [ "$got" = "$bundle" ] || { echo "SSL_CERT_FILE under sudo is '$got'" >&2; exit 1; }
 run test -s "$bundle"
+# The shims' output (the ExecCredential) is covered by shims/test.sh, which CI runs before the build.
 echo "smoke test passed"

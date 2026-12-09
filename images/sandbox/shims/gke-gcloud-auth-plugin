@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Lid's shim for gke-gcloud-auth-plugin, a kubectl exec credential plugin.
+#
+# The real plugin runs, untouched (same arguments, stdin, stdout, exit code), when the cluster's
+# endpoint is a DNS-based `.gke.goog` one: it gets the placeholder access token and the egress
+# proxy swaps it on the way out. For an IP endpoint the proxy does not see the request (the
+# client dials an address, the name is not the point), so the shim asks the reserved host for a
+# real access token (at most an hour) and prints the ExecCredential itself. When the cluster is
+# not known (no KUBERNETES_EXEC_INFO with provideClusterInfo), the real plugin runs.
+set -euo pipefail
+
+REAL_PLUGIN=/usr/local/google-cloud-sdk/bin/gke-gcloud-auth-plugin
+LID_SHIM_COMMON=/usr/local/lib/lid/shim-common.sh
+
+# The host of the cluster's server, lowercased, or nothing when it is not known.
+cluster_host() {
+  [ -n "${KUBERNETES_EXEC_INFO:-}" ] || return 0
+  local server host
+  server="$(printf '%s' "$KUBERNETES_EXEC_INFO" | jq -r '.spec.cluster.server // empty | strings' 2>/dev/null)" || return 0
+  [ -n "$server" ] || return 0
+  host="${server#*://}"
+  host="${host%%/*}"
+  host="${host##*@}"
+  case "$host" in
+    \[*) host="${host%%]*}]" ;;
+    *) host="${host%%:*}" ;;
+  esac
+  printf '%s' "$host" | tr 'A-Z' 'a-z'
+}
+
+host="$(cluster_host)"
+case "$host" in
+  "" | *.gke.goog) exec "$REAL_PLUGIN" "$@" ;;
+esac
+
+# shellcheck source=shim-common.sh
+. "$LID_SHIM_COMMON"
+
+[ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ] || lid_die "gke-gcloud-auth-plugin: GOOGLE_APPLICATION_CREDENTIALS is not set"
+handle="$(jq -r '.private_key_id // empty | strings' "$GOOGLE_APPLICATION_CREDENTIALS" 2>/dev/null)" ||
+  lid_die "gke-gcloud-auth-plugin: cannot read the key file"
+[ -n "$handle" ] || lid_die "gke-gcloud-auth-plugin: the key file has no private_key_id"
+
+answer="$(lid_operation "$handle" access-token '{}')"
+lid_exec_credential "$answer" ""
