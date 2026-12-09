@@ -62,17 +62,27 @@ fi
 # business. Anything else (the user's own keys in the environment or in a profile, or none at
 # all) runs the real CLI with the original arguments, before any parsing or refusal.
 want_profile="${AWS_PROFILE:-}"
+profile_on_cli=0
 for ((k = 0; k < ${#ORIG_ARGS[@]}; k++)); do
   case "${ORIG_ARGS[$k]}" in
-    --profile) want_profile="${ORIG_ARGS[$((k + 1))]:-}" ;;
-    --profile=*) want_profile="${ORIG_ARGS[$k]#--profile=}" ;;
+    --profile)
+      want_profile="${ORIG_ARGS[$((k + 1))]:-}"
+      profile_on_cli=1
+      ;;
+    --profile=*)
+      want_profile="${ORIG_ARGS[$k]#--profile=}"
+      profile_on_cli=1
+      ;;
   esac
 done
 profile="${want_profile:-default}"
-if [ -n "${AWS_ACCESS_KEY_ID:-}" ]; then
+# Like the CLI: --profile on the command line wins over keys in the environment.
+credentials_file="${AWS_SHARED_CREDENTIALS_FILE:-$HOME/.aws/credentials}"
+config_file="${AWS_CONFIG_FILE:-$HOME/.aws/config}"
+if [ "$profile_on_cli" = 0 ] && [ -n "${AWS_ACCESS_KEY_ID:-}" ]; then
   handle="$AWS_ACCESS_KEY_ID"
 else
-  handle="$(ini_get "$HOME/.aws/credentials" "$profile" aws_access_key_id)"
+  handle="$(ini_get "$credentials_file" "$profile" aws_access_key_id)"
 fi
 case "$handle" in
   LIDA*) ;;
@@ -119,9 +129,9 @@ if [ -z "$region" ]; then
 fi
 if [ -z "$region" ]; then
   if [ "$profile" = default ]; then
-    region="$(ini_get "$HOME/.aws/config" default region)"
+    region="$(ini_get "$config_file" default region)"
   else
-    region="$(ini_get "$HOME/.aws/config" "profile $profile" region)"
+    region="$(ini_get "$config_file" "profile $profile" region)"
   fi
 fi
 [ -n "$region" ] || lid_die "aws eks get-token: no region (use --region or set AWS_REGION)"

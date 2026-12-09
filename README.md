@@ -43,7 +43,8 @@ stand in front of the real tools:
 - **`aws`** answers `aws [global options] eks get-token --cluster-name <c> [--region <r>]`
   and runs the real CLI (`/usr/local/aws-cli/v2/current/bin/aws`) for everything else, including
   `eks get-token` with the user's own keys (a key id not starting `LIDA`, from the environment or
-  the profile, or none), with its
+  the profile, or none; `--profile` wins over environment keys, and `AWS_SHARED_CREDENTIALS_FILE`
+  and `AWS_CONFIG_FILE` are honored), with its
   arguments, stdin, stdout and exit code untouched. It sends the access key id of the profile
   (`AWS_PROFILE`, else `default`, in `~/.aws/credentials`: a placeholder) to the proxy's
   reserved host and prints a Kubernetes `ExecCredential` with the token it gets back
@@ -53,8 +54,10 @@ stand in front of the real tools:
 - **`gke-gcloud-auth-plugin`** runs the real plugin (`/usr/local/google-cloud-sdk/bin`) when
   `KUBERNETES_EXEC_INFO` names a `.gke.goog` cluster endpoint (the proxy swaps the placeholder
   token), names no cluster, or the credential in use is not Lid's own key file
-  (`~/.config/lid/gcp-key.json`: `GOOGLE_APPLICATION_CREDENTIALS` must point at it, or, when unset,
-  gcloud's active account must be its `client_email`). For any other endpoint (an IP address) it asks the proxy's
+  (`~/.config/lid/gcp-key.json`). Like the real plugin, it decides by
+  `GOOGLE_APPLICATION_CREDENTIALS` (which must be that file) only with
+  `--use_application_default_credentials`, and otherwise by gcloud's active account (which must be
+  the key's `client_email`). For any other endpoint (an IP address) it asks the proxy's
   reserved host for an access token (at most an hour) and prints the `ExecCredential`. The
   handle is the `private_key_id` of Lid's key file.
 

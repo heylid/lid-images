@@ -217,6 +217,23 @@ HOME="$work/home2" run aws eks get-token --cluster-name c --region r1 --surprise
 real_ok "real key with an unknown flag" eks get-token --cluster-name c --region r1 --surprise
 HOME="$work/home2" run aws eks get-token --cluster-name 'bad/name' --region r1 --endpoint-url http://x
 real_ok "real key with a bad name and --endpoint-url" eks get-token --cluster-name bad/name --region r1 --endpoint-url http://x
+# --profile on the command line wins over keys in the environment, as in the CLI.
+AWS_ACCESS_KEY_ID=AKIAREALKEY run aws eks get-token --cluster-name c --region r1 --profile work
+check "--profile skips the environment key" "$(cat "$work/curl.stdin")" \
+  '{"handle":"LIDAWORKHANDLE","name":"eks-token","input":{"cluster":"c","region":"r1"}}'
+rm -f "$work/curl.args"
+AWS_ACCESS_KEY_ID=LIDAENVHANDLE run aws --profile=nosuch eks get-token --cluster-name c --region r1
+real_ok "--profile of a profile without keys, even with a Lid key in the environment" --profile=nosuch eks get-token --cluster-name c --region r1
+# AWS_SHARED_CREDENTIALS_FILE and AWS_CONFIG_FILE are honored.
+printf '[default]\naws_access_key_id = LIDACUSTOMFILE\n' >"$work/custom-credentials"
+printf '[default]\nregion = sa-east-1\n' >"$work/custom-config"
+HOME="$work/nohome" AWS_SHARED_CREDENTIALS_FILE="$work/custom-credentials" AWS_CONFIG_FILE="$work/custom-config" \
+  run aws eks get-token --cluster-name c
+check "custom credentials and config files" "$(cat "$work/curl.stdin")" \
+  '{"handle":"LIDACUSTOMFILE","name":"eks-token","input":{"cluster":"c","region":"sa-east-1"}}'
+rm -f "$work/curl.args"
+AWS_SHARED_CREDENTIALS_FILE="$work/home2/.aws/credentials" run aws eks get-token --cluster-name c --region r1
+real_ok "custom credentials file with a real key (the default file has Lid's)" eks get-token --cluster-name c --region r1
 # A placeholder in the environment is Lid's.
 AWS_ACCESS_KEY_ID=LIDAENVHANDLE run aws eks get-token --cluster-name c --region r1
 check "placeholder in the environment" "$(cat "$work/curl.stdin")" \
@@ -277,24 +294,24 @@ check "plugin passthrough, no exec info" "$(cat "$work/args.out")" "argc=0"
 rm -f "$work/args.out"
 export FAKE_CURL_BODY='{"values":{"token":"ya29.minted"},"expires_at":1800003599}'
 KUBERNETES_EXEC_INFO='{"apiVersion":"client.authentication.k8s.io/v1","spec":{"cluster":{"server":"https://34.1.2.3"}}}' \
-  run gke-gcloud-auth-plugin
+  run gke-gcloud-auth-plugin --use_application_default_credentials
 check "plugin token exit" "$code" 0
 check "plugin token stdout" "$(cat "$work/stdout")" \
   "$(jq -cn '{kind:"ExecCredential",apiVersion:"client.authentication.k8s.io/v1",spec:{},status:{expirationTimestamp:"2027-01-15T08:59:59Z",token:"ya29.minted"}}')"
 check "plugin token request" "$(cat "$work/curl.stdin")" '{"handle":"LIDGOOGLEHANDLE","name":"access-token","input":{}}'
 [ ! -e "$work/args.out" ] || fail "real plugin ran for an IP endpoint"
-KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://x.us.gke.goog?a=b"}}}' FAKE_EXIT=0 run gke-gcloud-auth-plugin
-check "plugin host with query" "$(head -n1 "$work/args.out")" "argc=0"
-KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://34.1.2.3#.gke.goog"}}}' run gke-gcloud-auth-plugin
+KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://x.us.gke.goog?a=b"}}}' FAKE_EXIT=0 run gke-gcloud-auth-plugin --use_application_default_credentials
+check "plugin host with query" "$(head -n1 "$work/args.out")" "argc=1"
+KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://34.1.2.3#.gke.goog"}}}' run gke-gcloud-auth-plugin --use_application_default_credentials
 check "plugin fragment trick goes to the service" "$(jq -r .status.token "$work/stdout")" "ya29.minted"
 # A look-alike host is not a .gke.goog host.
-KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://x.gke.goog.evil.example"}}}' run gke-gcloud-auth-plugin
+KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://x.gke.goog.evil.example"}}}' run gke-gcloud-auth-plugin --use_application_default_credentials
 check "plugin lookalike goes to the service" "$(jq -r .status.token "$work/stdout")" "ya29.minted"
-KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://[2001:db8::1]:443"}}}' run gke-gcloud-auth-plugin
+KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://[2001:db8::1]:443"}}}' run gke-gcloud-auth-plugin --use_application_default_credentials
 check "plugin ipv6 host" "$(jq -r .status.token "$work/stdout")" "ya29.minted"
 
 # The symlink to Lid's key file is Lid's too.
-KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://34.1.2.3"}}}' GOOGLE_APPLICATION_CREDENTIALS="$work/key-link.json" run gke-gcloud-auth-plugin
+KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://34.1.2.3"}}}' GOOGLE_APPLICATION_CREDENTIALS="$work/key-link.json" run gke-gcloud-auth-plugin --use_application_default_credentials
 check "plugin via a symlink to Lid's key" "$(jq -r .status.token "$work/stdout")" "ya29.minted"
 
 # Not Lid's credential: the real plugin runs, untouched, and the service is not called.
@@ -303,7 +320,11 @@ rm -f "$work/curl.args" "$work/args.out"
 real_plugin_ok() {
   check "$1 exit" "$code" 0
   check "$1 stdout" "$(cat "$work/stdout")" "real-says-out"
-  check "$1 args" "$(cat "$work/args.out")" "argc=0"
+  local name="$1"
+  shift
+  local want="argc=$#" a
+  for a in "$@"; do want+=$'\n'"arg=$a"; done
+  check "$name args" "$(cat "$work/args.out")" "$want"
   [ ! -e "$work/curl.args" ] || fail "$1 called curl"
   rm -f "$work/args.out"
 }
@@ -314,6 +335,22 @@ GOOGLE_APPLICATION_CREDENTIALS="$work/missing.json" run gke-gcloud-auth-plugin
 real_plugin_ok "a missing key file"
 HOME="$work/nohome" run gke-gcloud-auth-plugin
 real_plugin_ok "no Lid key file"
+
+# ADC mode (the plugin's --use_application_default_credentials) decides by
+# GOOGLE_APPLICATION_CREDENTIALS only; the default mode only by gcloud's active account.
+GOOGLE_APPLICATION_CREDENTIALS="$work/user-key.json" run gke-gcloud-auth-plugin --use_application_default_credentials=true
+real_plugin_ok "ADC mode, the user's key" --use_application_default_credentials=true
+unset GOOGLE_APPLICATION_CREDENTIALS
+run gke-gcloud-auth-plugin --use_application_default_credentials
+real_plugin_ok "ADC mode, GOOGLE_APPLICATION_CREDENTIALS unset" --use_application_default_credentials
+CLOUDSDK_CORE_ACCOUNT=lid@proj.iam.gserviceaccount.com run gke-gcloud-auth-plugin --use_application_default_credentials
+real_plugin_ok "ADC mode ignores the active account" --use_application_default_credentials
+GOOGLE_APPLICATION_CREDENTIALS="$HOME/.config/lid/gcp-key.json" run gke-gcloud-auth-plugin --use_application_default_credentials=false
+real_plugin_ok "default mode ignores GOOGLE_APPLICATION_CREDENTIALS of Lid's key without the account" --use_application_default_credentials=false
+GOOGLE_APPLICATION_CREDENTIALS="$work/user-key.json" CLOUDSDK_CORE_ACCOUNT=lid@proj.iam.gserviceaccount.com run gke-gcloud-auth-plugin
+check "default mode decides by the account" "$(jq -r .status.token "$work/stdout")" "ya29.minted"
+rm -f "$work/curl.args"
+unset GOOGLE_APPLICATION_CREDENTIALS
 
 # No GOOGLE_APPLICATION_CREDENTIALS: Lid's only if its key file exists and the active account
 # is its client_email.
