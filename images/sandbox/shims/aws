@@ -1,9 +1,13 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Lid's shim for the AWS CLI. `aws [global options] eks get-token ...` is answered through the
 # egress proxy's reserved host (the sandbox holds no real AWS secret, so the CLI could only
 # sign it with a placeholder); every other invocation runs the real CLI untouched: same
 # arguments, stdin, stdout and exit code.
 set -euo pipefail
+ORIG_PATH="$PATH"
+ORIG_ARGS=("$@")
+LID_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+PATH="$LID_PATH"
 
 REAL_AWS=/usr/local/aws-cli/v2/current/bin/aws
 LID_SHIM_COMMON=/usr/local/lib/lid/shim-common.sh
@@ -26,7 +30,10 @@ is_global_flag() {
 
 # Phase 1: is it `eks get-token`? Anything unclear runs the real CLI.
 is_eks_get_token() {
-  local args=("$@") i=0 n=$#
+  local args=("$@") i=0 n=$# a
+  for a in "$@"; do
+    case "$a" in help | --help) return 1 ;; esac
+  done
   while [ "$i" -lt "$n" ]; do
     local a="${args[$i]}"
     if is_global_valued "$a"; then
@@ -45,7 +52,7 @@ is_eks_get_token() {
 }
 
 if ! is_eks_get_token "$@"; then
-  exec "$REAL_AWS" "$@"
+  PATH="$ORIG_PATH" exec "$REAL_AWS" "$@"
 fi
 
 # shellcheck source=shim-common.sh
@@ -117,6 +124,12 @@ fi
 [[ "$region" =~ ^[a-z0-9-]{1,30}$ ]] || lid_die "aws eks get-token: invalid region"
 
 handle="$(ini_get "$HOME/.aws/credentials" "$profile" aws_access_key_id)"
+# A key that is not a Lid placeholder (typed by hand): not Lid's business, the real CLI runs.
+case "$handle" in
+  LIDA*) ;;
+  "") ;;
+  *) PATH="$ORIG_PATH" exec "$REAL_AWS" "${ORIG_ARGS[@]}" ;;
+esac
 [ -n "$handle" ] || lid_die "aws eks get-token: no aws_access_key_id for profile '$profile' in ~/.aws/credentials"
 
 input="$(jq -cn --arg cluster "$cluster" --arg region "$region" '{cluster: $cluster, region: $region}')"

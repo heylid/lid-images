@@ -35,11 +35,11 @@ lid_operation() {
   body="$(mktemp)" || lid_die "could not create a temporary file"
   # shellcheck disable=SC2064
   trap "rm -f '$body'" EXIT
-  status="$(printf '%s' "$request" | curl -sS --max-time 30 -o "$body" -w '%{http_code}' \
+  status="$(printf '%s' "$request" | curl -q -sS --proto '=https' --max-filesize 65536 --max-time 30 -o "$body" -w '%{http_code}' \
     -X POST -H 'content-type: application/json' --data-binary @- "$LID_OPERATION_URL")" ||
     lid_die "could not reach the credentials service"
   if [ "$status" != "200" ]; then
-    errmsg="$(jq -r '(.reason // .error // empty) | strings | .[0:100]' "$body" 2>/dev/null | tr -cd 'A-Za-z0-9_ .:-' || true)"
+    errmsg="$(jq -r '(.reason // (.error | if type == "object" then (.code // .type) else . end) // empty) | strings | .[0:100]' "$body" 2>/dev/null | tr -cd 'A-Za-z0-9_ .:-' || true)"
     lid_die "the credentials service answered HTTP ${status}${errmsg:+: $errmsg}"
   fi
   cat "$body"
@@ -55,6 +55,6 @@ lid_exec_credential() {
            and (.values.token | length) > ($prefix | length)
            and (.expires_at | type) == "number")
     | {kind: "ExecCredential", apiVersion: $api, spec: {},
-       status: {expirationTimestamp: (.expires_at | floor | todate), token: .values.token}}' ||
+       status: {expirationTimestamp: (.expires_at | floor | todate), token: .values.token}}' 2>/dev/null ||
     lid_die "the credentials service answered something unexpected"
 }

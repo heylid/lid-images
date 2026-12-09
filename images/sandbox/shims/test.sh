@@ -20,6 +20,7 @@ cp "$here/shim-common.sh" "$work/lib/shim-common.sh"
 for s in aws gke-gcloud-auth-plugin; do
   sed -e "s|^REAL_AWS=.*|REAL_AWS=$work/real-aws|" \
     -e "s|^REAL_PLUGIN=.*|REAL_PLUGIN=$work/real-plugin|" \
+    -e "s|^LID_PATH=.*|LID_PATH=$work/bin:/usr/bin:/bin|" \
     -e "s|^LID_SHIM_COMMON=.*|LID_SHIM_COMMON=$work/lib/shim-common.sh|" "$here/$s" >"$work/bin/$s"
   chmod +x "$work/bin/$s"
 done
@@ -44,6 +45,7 @@ cat >"$work/bin/curl" <<'FAKE'
 #!/usr/bin/env bash
 out=""
 printf '%s\n' "$@" >"$FAKE_CURL_ARGS"
+[ "$1" = "-q" ] || { echo "curl: first argument is not -q" >&2; exit 99; }
 while [ $# -gt 0 ]; do
   case "$1" in -o) out="$2"; shift ;; esac
   shift
@@ -111,6 +113,20 @@ check "args with spaces" "$(cat "$work/args.out")" $'argc=5\narg=s3\narg=cp\narg
 FAKE_EXIT=255 run aws s3 ls
 check "exit 255" "$code" 255
 
+# help and a hand-typed (non-Lid) key run the real CLI.
+for argv in "help" "eks get-token --help" "eks help" "eks get-token --cluster-name c --region r1 help"; do
+  # shellcheck disable=SC2086
+  FAKE_EXIT=0 run aws $argv
+  check "help[$argv]" "$(head -n1 "$work/args.out")" "argc=$(set -- $argv; echo $#)"
+  [ ! -e "$work/curl.args" ] || fail "help[$argv] called curl"
+done
+mkdir -p "$work/home2/.aws"
+printf '[default]\naws_access_key_id = AKIAREALLOOKING\n' >"$work/home2/.aws/credentials"
+HOME="$work/home2" run aws eks get-token --cluster-name c --region us-east-1 --output json
+check "non-Lid key runs the real CLI" "$(cat "$work/args.out")" $'argc=8\narg=eks\narg=get-token\narg=--cluster-name\narg=c\narg=--region\narg=us-east-1\narg=--output\narg=json'
+check "non-Lid key stdout" "$(cat "$work/stdout")" "real-says-out"
+[ ! -e "$work/curl.args" ] || fail "non-Lid key called curl"
+
 # --- eks get-token ---------------------------------------------------------------------------
 ANSWER='{"values":{"token":"k8s-aws-v1.aHR0cHM6Ly9zdHM","extra":"ignored"},"expires_at":1800000840}'
 export FAKE_CURL_BODY="$ANSWER" FAKE_CURL_STATUS=200
@@ -123,6 +139,9 @@ check "get-token request" "$(cat "$work/curl.stdin")" \
   '{"handle":"LIDADEFAULTHANDLE","name":"eks-token","input":{"cluster":"my-cluster","region":"us-east-1"}}'
 grep -qx 'https://credentials.lid.internal/v1/operation' "$work/curl.args" || fail "get-token url"
 grep -qx 'POST' "$work/curl.args" || fail "get-token method"
+check "curl first argument" "$(head -n1 "$work/curl.args")" "-q"
+grep -qx -- '--proto' "$work/curl.args" || fail "curl --proto"
+grep -qx -- '--max-filesize' "$work/curl.args" || fail "curl --max-filesize"
 
 # Global options before eks, = forms, --cluster-id, profile and region fallbacks.
 rm -f "$work/args.out"
@@ -185,6 +204,11 @@ FAKE_CURL_STATUS=403 FAKE_CURL_BODY='{"error":"lid_refused","reason":"secret-loo
 check "403 stdout" "$(cat "$work/stdout")" ""
 grep -q 'HTTP 403' "$work/stderr" || fail "403 message"
 grep -q '/' "$work/stderr" && fail "unfiltered characters in the error message"
+FAKE_CURL_STATUS=502 FAKE_CURL_BODY='{"error":{"type":"lid_refused","code":"credentials_in_response/x"}}' \
+  run aws eks get-token --cluster-name c --region r1
+grep -q 'HTTP 502: credentials_in_response' "$work/stderr" || fail "nested error code"
+FAKE_CURL_STATUS=502 FAKE_CURL_BODY='{"error":{"type":"only_type"}}' run aws eks get-token --cluster-name c --region r1
+grep -q 'HTTP 502: only_type' "$work/stderr" || fail "nested error type"
 FAKE_CURL_EXIT=7 run aws eks get-token --cluster-name c --region r1
 [ "$code" != 0 ] || fail "unreachable exited 0"
 check "unreachable stdout" "$(cat "$work/stdout")" ""
@@ -229,6 +253,10 @@ check "plugin token stdout" "$(cat "$work/stdout")" \
   "$(jq -cn '{kind:"ExecCredential",apiVersion:"client.authentication.k8s.io/v1",spec:{},status:{expirationTimestamp:"2027-01-15T08:59:59Z",token:"ya29.minted"}}')"
 check "plugin token request" "$(cat "$work/curl.stdin")" '{"handle":"LIDGOOGLEHANDLE","name":"access-token","input":{}}'
 [ ! -e "$work/args.out" ] || fail "real plugin ran for an IP endpoint"
+KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://x.us.gke.goog?a=b"}}}' FAKE_EXIT=0 run gke-gcloud-auth-plugin
+check "plugin host with query" "$(head -n1 "$work/args.out")" "argc=0"
+KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://34.1.2.3#.gke.goog"}}}' run gke-gcloud-auth-plugin
+check "plugin fragment trick goes to the service" "$(jq -r .status.token "$work/stdout")" "ya29.minted"
 # A look-alike host is not a .gke.goog host.
 KUBERNETES_EXEC_INFO='{"spec":{"cluster":{"server":"https://x.gke.goog.evil.example"}}}' run gke-gcloud-auth-plugin
 check "plugin lookalike goes to the service" "$(jq -r .status.token "$work/stdout")" "ya29.minted"

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Lid's shim for gke-gcloud-auth-plugin, a kubectl exec credential plugin.
 #
 # The real plugin runs, untouched (same arguments, stdin, stdout, exit code), when the cluster's
@@ -8,6 +8,9 @@
 # real access token (at most an hour) and prints the ExecCredential itself. When the cluster is
 # not known (no KUBERNETES_EXEC_INFO with provideClusterInfo), the real plugin runs.
 set -euo pipefail
+ORIG_PATH="$PATH"
+LID_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+PATH="$LID_PATH"
 
 REAL_PLUGIN=/usr/local/google-cloud-sdk/bin/gke-gcloud-auth-plugin
 LID_SHIM_COMMON=/usr/local/lib/lid/shim-common.sh
@@ -19,7 +22,7 @@ cluster_host() {
   server="$(printf '%s' "$KUBERNETES_EXEC_INFO" | jq -r '.spec.cluster.server // empty | strings' 2>/dev/null)" || return 0
   [ -n "$server" ] || return 0
   host="${server#*://}"
-  host="${host%%/*}"
+  host="${host%%[/?#]*}"
   host="${host##*@}"
   case "$host" in
     \[*) host="${host%%]*}]" ;;
@@ -30,7 +33,7 @@ cluster_host() {
 
 host="$(cluster_host)"
 case "$host" in
-  "" | *.gke.goog) exec "$REAL_PLUGIN" "$@" ;;
+  "" | *.gke.goog) PATH="$ORIG_PATH" exec "$REAL_PLUGIN" "$@" ;;
 esac
 
 # shellcheck source=shim-common.sh

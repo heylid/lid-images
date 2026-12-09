@@ -26,7 +26,7 @@ Dependabot bumps the GitHub Actions and the base image digest. Node.js, `gh`, th
 `session-manager-plugin`, `kubectl`, `uv` and the Google Cloud CLI are downloaded by the
 Dockerfile with pinned SHA256 checksums, so a bump of any of them needs its `*_VERSION` and
 `*_SHA256` arguments updated by hand. The Google Cloud CLI's `gke-gcloud-auth-plugin` is
-installed by `gcloud components install` (checked by Google's own manifest), so its version
+installed by `gcloud components install`, and the Dockerfile checks the binary against `GKE_PLUGIN_SHA256`: a bump of the CLI updates that too. Its version
 follows the CLI's.
 
 ## Review

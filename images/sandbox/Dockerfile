@@ -14,6 +14,7 @@ ARG KUBECTL_SHA256=dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4
 ARG UV_VERSION=0.13.13
 ARG UV_SHA256=f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
 ARG GCLOUD_VERSION=595.0.0
+ARG GKE_PLUGIN_SHA256=85c5a20ed2e017f332e83c18fed9856e3e47e3cd4fe57147963378498cae13d0
 ARG GCLOUD_SHA256=74261a128caf8741c2b6aefff463cc452d2d39c0ece612b8d105a50526853134
 
 # Build-time only: not kept in the image's environment.
@@ -83,6 +84,7 @@ RUN curl -fsSL -o /tmp/gcloud.tar.gz "https://storage.googleapis.com/cloud-sdk-r
       --path-update=false --rc-path=/dev/null \
  && /usr/local/google-cloud-sdk/bin/gcloud components remove bq gsutil gcloud-crc32c --quiet \
  && /usr/local/google-cloud-sdk/bin/gcloud components install gke-gcloud-auth-plugin --quiet \
+ && echo "${GKE_PLUGIN_SHA256}  /usr/local/google-cloud-sdk/bin/gke-gcloud-auth-plugin" | sha256sum -c - \
  && /usr/local/google-cloud-sdk/bin/gcloud config set --installation component_manager/disable_update_check true \
  && ln -s /usr/local/google-cloud-sdk/bin/gcloud /usr/local/bin/gcloud \
  && rm -rf /usr/local/google-cloud-sdk/.install/.backup /root/.config/gcloud
@@ -107,11 +109,11 @@ RUN userdel -r ubuntu \
 # PATH for every kind of shell: the image's environment (what commands run through the image's
 # config see), login shells (/etc/profile.d) and non-login interactive ones (/etc/bash.bashrc).
 # /etc/environment is for PAM sessions. Each is idempotent.
-ENV PATH=/home/lid/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-RUN printf '%s\n' 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac' 'export PATH' > /etc/profile.d/lid-path.sh \
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/lid/.local/bin
+RUN printf '%s\n' 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$PATH:$HOME/.local/bin" ;; esac' 'export PATH' > /etc/profile.d/lid-path.sh \
  && cp /etc/profile.d/lid-path.sh /tmp/lid-path.sh \
  && printf '\n%s\n' "$(cat /tmp/lid-path.sh)" >> /etc/bash.bashrc && rm /tmp/lid-path.sh \
- && echo 'PATH="/home/lid/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"' >> /etc/environment
+ && echo 'PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/lid/.local/bin"' >> /etc/environment
 
 # Every tool reads the system CA bundle, so a CA added to it at start is
 # trusted everywhere. No CA is baked into the image.
