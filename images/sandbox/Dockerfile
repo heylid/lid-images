@@ -16,8 +16,6 @@ ARG UV_SHA256=f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
 ARG GCLOUD_VERSION=595.0.0
 ARG GKE_PLUGIN_SHA256=85c5a20ed2e017f332e83c18fed9856e3e47e3cd4fe57147963378498cae13d0
 ARG GCLOUD_SHA256=74261a128caf8741c2b6aefff463cc452d2d39c0ece612b8d105a50526853134
-# Version of the gcloud MCP server: the gcloud integration's manifest (lid-gcp) names the same one.
-ARG GCLOUD_MCP_VERSION=0.5.3
 
 # Build-time only: not kept in the image's environment.
 ARG DEBIAN_FRONTEND=noninteractive
@@ -68,7 +66,7 @@ RUN curl -fsSL -o /tmp/kubectl "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bi
  && install -m 0755 /tmp/kubectl /usr/local/bin/kubectl \
  && rm /tmp/kubectl
 
-# uv and uvx (they run Python tools, such as the AWS MCP proxy, without installing them).
+# uv and uvx (they run Python tools without installing them).
 RUN curl -fsSL -o /tmp/uv.tar.gz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" \
  && echo "${UV_SHA256}  /tmp/uv.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/uv.tar.gz -C /usr/local/bin --strip-components=1 \
@@ -90,18 +88,6 @@ RUN curl -fsSL -o /tmp/gcloud.tar.gz "https://storage.googleapis.com/cloud-sdk-r
  && /usr/local/google-cloud-sdk/bin/gcloud config set --installation component_manager/disable_update_check true \
  && ln -s /usr/local/google-cloud-sdk/bin/gcloud /usr/local/bin/gcloud \
  && rm -rf /usr/local/google-cloud-sdk/.install/.backup /root/.config/gcloud
-
-# The gcloud MCP server (the gcloud integration's), installed ahead of time: started cold,
-# `npx -y` fetches about a hundred packages through the egress proxy, slower than a session
-# allows a local server's handshake. Not on PATH: the integration runs
-# /opt/lid/gcloud-mcp/bin/gcloud-mcp when the marker file names the version it pins, and `npx`
-# otherwise. `--ignore-scripts`: the registry package ships its built bundle.
-RUN npm install --global --prefix /opt/lid/gcloud-mcp --ignore-scripts --no-audit --no-fund \
-      "@google-cloud/gcloud-mcp@${GCLOUD_MCP_VERSION}" \
- && echo "${GCLOUD_MCP_VERSION}" > /opt/lid/gcloud-mcp/.version \
- && chmod -R a+rX,go-w /opt/lid \
- && rm -rf /root/.npm \
- && /opt/lid/gcloud-mcp/bin/gcloud-mcp --help >/dev/null
 
 # Lid's shims (see shims/): `aws eks get-token` and gke-gcloud-auth-plugin without a real
 # credential in the sandbox. Everything else runs the real tools untouched.
