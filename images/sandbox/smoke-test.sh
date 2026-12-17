@@ -30,10 +30,6 @@ run bash -euc '
   uvx --version
   gcloud --version
   /usr/local/google-cloud-sdk/bin/gke-gcloud-auth-plugin --version
-  # The gcloud MCP server: installed, versioned by its marker, and not on PATH.
-  test "$(cat /opt/lid/gcloud-mcp/.version)" = "$(node -p "require(\"/opt/lid/gcloud-mcp/lib/node_modules/@google-cloud/gcloud-mcp/package.json\").version")"
-  /opt/lid/gcloud-mcp/bin/gcloud-mcp --help | grep -q "Run the gcloud mcp server"
-  if command -v gcloud-mcp; then exit 1; fi
   test "$(pwd)" = /workspace
   touch /workspace/.probe && rm /workspace/.probe
 '

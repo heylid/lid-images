@@ -25,14 +25,6 @@ There is one image for now, `sandbox`.
   `kubectl`, `uv` and `uvx`, and the Google Cloud CLI (`gcloud` in `/usr/local/google-cloud-sdk`)
   with `gke-gcloud-auth-plugin` and no other component. Every download is pinned to a version
   and a SHA256 checksum.
-- **The gcloud MCP server** (`@google-cloud/gcloud-mcp`, for the gcloud integration's MCP option),
-  installed with `npm install --global --prefix /opt/lid/gcloud-mcp --ignore-scripts` at the
-  version of the build argument `GCLOUD_MCP_VERSION` (about 26 MB). It is **not on `PATH`**: the
-  binary is `/opt/lid/gcloud-mcp/bin/gcloud-mcp`, and `/opt/lid/gcloud-mcp/.version` holds the
-  version, so a client that pins a version runs the binary only when the two agree and falls back
-  to `npx` otherwise. Installed ahead of time because a cold `npx -y` through the egress proxy is
-  slower than a session's handshake allows. npm pins the version but not a checksum (the tree
-  below it is resolved at build time).
 - **PATH:** includes `~/.local/bin` (`/home/lid/.local/bin`, appended: it never shadows a system tool) in the image's environment, login
   shells and non-login interactive shells, so tools installed there (such as
   `docker-credential-ecr-login`, which needs `jq`, `curl` and `sha256sum`, all present) are found.
